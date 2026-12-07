@@ -307,6 +307,7 @@
                             <span class="help-block">{{ trans('cruds.rfa.fields.contract_drawing_no_helper') }}</span>
                         </div>
 
+                        <input type="hidden" name="submittals_json" id="submittals_json" value="">
                         <div class="table-responsive">
                                 <span id="result"> </span>
                                 <label> {{ trans('cruds.submittalsRfa.title')}} </label>
@@ -948,6 +949,27 @@ Dropzone.options.submittalsFileDropzone = {
         $(document).on('click', '[name="remove"]', function () {
             count--;
             $(this).closest("tr").remove();
+        });
+
+        // Serialize submittal rows into a single JSON input before submit so the
+        // POST does not carry 3 inputs per row (avoids PHP max_input_vars truncation).
+        $('#submittal_table').closest('form').on('submit', function () {
+            var rows = [];
+            $('#submittal_table tbody tr').each(function () {
+                var $inputs = $(this).find('input');
+                if ($inputs.length < 3) {
+                    return;
+                }
+                var itemNo = $inputs.eq(0).val();
+                var description = $inputs.eq(1).val();
+                var qtySets = $inputs.eq(2).val();
+                if (itemNo || description || qtySets) {
+                    rows.push({ item_no: itemNo, description: description, qty_sets: qtySets });
+                }
+            });
+            $('#submittals_json').val(JSON.stringify(rows));
+            $(this).find('input[name="item[]"], input[name="des[]"], input[name="qty[]"], input[name="description[]"], input[name="qty_sets[]"]')
+                .attr('form', 'submittals_json_carrier');
         });
 
         // Initialize Clipboard.js for the 'addFromExcel' button

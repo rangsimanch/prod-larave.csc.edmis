@@ -371,6 +371,39 @@ class RfaController extends Controller
         echo $output;
     }
 
+    /**
+     * Parse submittal rows from the request. Rows are serialized into a single
+     * JSON field on submit (one input instead of three per row) so large
+     * submittal tables do not hit PHP's max_input_vars limit and get truncated.
+     * Falls back to the legacy item[]/des[]/qty[] arrays for older clients.
+     */
+    private function parseSubmittals(Request $request): array
+    {
+        if ($request->filled('submittals_json')) {
+            $decoded = json_decode($request->input('submittals_json'), true);
+            if (!is_array($decoded)) {
+                return [];
+            }
+            return array_map(function ($row) {
+                return [
+                    'item_no' => $row['item_no'] ?? null,
+                    'description' => $row['description'] ?? null,
+                    'qty_sets' => $row['qty_sets'] ?? null,
+                ];
+            }, $decoded);
+        }
+
+        $rows = [];
+        foreach ((array) $request->input('item', []) as $i => $itemNo) {
+            $rows[] = [
+                'item_no' => $itemNo,
+                'description' => $request->input("des.$i") ?? $request->input("description.$i"),
+                'qty_sets' => $request->input("qty.$i") ?? $request->input("qty_sets.$i"),
+            ];
+        }
+        return $rows;
+    }
+
     private function syncRfaSignatories(Rfa $rfa, Request $request)
     {
         RfaAuthorizedSignatory::where('rfa_id', $rfa->id)->delete();
@@ -483,21 +516,13 @@ class RfaController extends Controller
         $rfa = Rfa::create($data);
 
          // Submittals
-        if(count($request->only(['item'])) != 0){
-             $item_no = $request->item ?? '';
-             $description = $request->des ?? '';
-             $qty_sets    = $request->qty ?? '';
-             $on_rfa_id = DB::table('rfas')->max('id');
-             for($count = 0; $count < count($item_no); $count++){
-                 $dataSubmittals = array(
-                     'item_no' => $item_no[$count],
-                     'description' => $description[$count],
-                     'qty_sets' => $qty_sets[$count],
-                     'on_rfa_id' => $on_rfa_id
-                 );
-                 $insert_data[] = $dataSubmittals;
-             }
-            $submittalsRfa =  SubmittalsRfa::insert($insert_data);
+        $insert_data = [];
+        foreach ($this->parseSubmittals($request) as $row) {
+            $row['on_rfa_id'] = $rfa->id;
+            $insert_data[] = $row;
+        }
+        if ($insert_data) {
+            SubmittalsRfa::insert($insert_data);
         }
 
         $count_rfa = DB::table('rfas')->where([['cec_sign', '=', 1], ['cec_stamp', '=', 1], ['document_status_id', '=', 1]])->count();
@@ -638,21 +663,13 @@ class RfaController extends Controller
         $this->syncRfaSignatories($rfa, $request);
 
         // Submittals
-        if(count($request->only(['item'])) != 0){
-            $item_no = $request->item;
-            $description = $request->des;
-            $qty_sets    = $request->qty;
-            $on_rfa_id = DB::table('rfas')->max('id');
-            for($count = 0; $count < count($item_no); $count++){
-                $dataSubmittals = array(
-                    'item_no' => $item_no[$count],
-                    'description' => $description[$count],
-                    'qty_sets' => $qty_sets[$count],
-                    'on_rfa_id' => $on_rfa_id
-                );
-                $insert_data[] = $dataSubmittals;
-            }
-        $submittalsRfa =  SubmittalsRfa::insert($insert_data);
+        $insert_data = [];
+        foreach ($this->parseSubmittals($request) as $row) {
+            $row['on_rfa_id'] = $rfa->id;
+            $insert_data[] = $row;
+        }
+        if ($insert_data) {
+            SubmittalsRfa::insert($insert_data);
         }
 
         // $count_rfa = DB::table('rfas')->where([['cec_sign', '=', 1], ['cec_stamp', '=', 1], ['document_status_id', '=', 1]])->count();
@@ -914,23 +931,19 @@ class RfaController extends Controller
 
         $this->syncRfaSignatories($rfa, $request);
 
-        // Sync Submittals - delete existing and re-insert from form
-        if(count($request->only(['item'])) != 0){
+        // Sync Submittals - delete existing and re-insert from form.
+        // Skip entirely when no submittal payload arrived (e.g. truncated POST)
+        // so existing rows are never wiped out accidentally.
+        if ($request->has('submittals_json') || count($request->only(['item'])) != 0) {
             SubmittalsRfa::where('on_rfa_id', $rfa->id)->delete();
-            $item_no = $request->item;
-            $description = $request->des;
-            $qty_sets = $request->qty;
             $insert_data = [];
-            for($count = 0; $count < count($item_no); $count++){
-                $dataSubmittals = array(
-                    'item_no' => $item_no[$count],
-                    'description' => $description[$count],
-                    'qty_sets' => $qty_sets[$count],
-                    'on_rfa_id' => $rfa->id
-                );
-                $insert_data[] = $dataSubmittals;
+            foreach ($this->parseSubmittals($request) as $row) {
+                $row['on_rfa_id'] = $rfa->id;
+                $insert_data[] = $row;
             }
-            SubmittalsRfa::insert($insert_data);
+            if ($insert_data) {
+                SubmittalsRfa::insert($insert_data);
+            }
         }
 
         // Sync media collections using helper method
